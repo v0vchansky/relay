@@ -15,6 +15,7 @@ final class Model: ObservableObject {
     @Published var library = Library()
     @Published var enabled = false
     @Published var busy = false
+    @Published private(set) var openingChatGPT = false
     @Published var message: String?
     @Published var login = false
     @Published var locked = false
@@ -69,6 +70,17 @@ final class Model: ObservableObject {
             enabled = false
         }
         defaults.set(enabled, forKey: "enabled")
+    }
+
+    func openChatGPT() async {
+        guard !openingChatGPT, enabled, engine.running else { return }
+        openingChatGPT = true
+        defer { openingChatGPT = false }
+        message = nil
+        do { try await ChatGPT.open() }
+        catch {
+            message = (error as? Problem)?.errorDescription ?? "Не удалось открыть ChatGPT. Проверьте установку приложения."
+        }
     }
 
     func quit() {

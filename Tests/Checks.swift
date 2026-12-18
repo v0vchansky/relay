@@ -22,6 +22,15 @@ struct Checks {
     }
 
     @MainActor static func main() throws {
+        let launch = ChatGPT.configuration()
+        try check(!launch.createsNewApplicationInstance && launch.activates, "Unexpected launch mode")
+        try check(launch.environment == [
+            "HTTP_PROXY": endpoint, "HTTPS_PROXY": endpoint,
+            "NO_PROXY": "localhost,127.0.0.1,::1", "NODE_USE_ENV_PROXY": "1"
+        ], "Proxy environment mismatch")
+        try check(launch.arguments == [
+            "--proxy-server=\(endpoint)", "--proxy-bypass-list=localhost;127.0.0.1;[::1]"
+        ], "Desktop proxy arguments mismatch")
         let args = CommandLine.arguments
         let binary = URL(fileURLWithPath: args[1])
         if args.count > 2 && args[2] == "check-import" {

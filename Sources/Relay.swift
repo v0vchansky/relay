@@ -75,6 +75,25 @@ struct Panel: View {
                     .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 14).help("Скопировать адрес HTTP-прокси")
+            if current != nil && !model.adding {
+                Button {
+                    Task { await model.openChatGPT() }
+                } label: {
+                    Label("Открыть ChatGPT", systemImage: "bubble.left.and.text.bubble.right")
+                        .fontWeight(.medium)
+                        .foregroundStyle(model.enabled ? Color.white : .secondary)
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .background(model.enabled ? Color.accentColor : Color.secondary.opacity(0.1),
+                                    in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.enabled || model.openingChatGPT)
+                .help(model.enabled
+                      ? "Если ChatGPT запущен без прокси, сначала закройте его через ⌘Q."
+                      : "Сначала включите прокси.")
+                .padding(.horizontal, 16).padding(.bottom, 14)
+            }
             Divider()
             if let error = model.message {
                 Label(error, systemImage: "exclamationmark.circle")
