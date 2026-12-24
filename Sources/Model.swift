@@ -13,6 +13,10 @@ private final class HTTPSOnly: NSObject, URLSessionTaskDelegate {
 @MainActor
 final class Model: ObservableObject {
     @Published var library = Library()
+    @Published var mode = Mode.proxy
+    @Published private(set) var vpnState = VPNState.off
+    private let vpn = VPNEngine()
+    private var physicalLink: String?
     @Published var enabled = false
     @Published var busy = false
     @Published private(set) var openingChatGPT = false
@@ -24,6 +28,15 @@ final class Model: ObservableObject {
     private let defaults = UserDefaults.standard
 
     init() {
+        vpn.onState = { [weak self] state, error in
+            guard let self else { return }
+            self.vpnState = state
+            if state == .off {
+                self.physicalLink = nil
+                if self.enabled { self.power(true) }
+            }
+            if let error { self.message = error }
+        }
         engine.onExit = { [weak self] in
             self?.enabled = false
             self?.defaults.set(false, forKey: "enabled")
@@ -31,6 +44,7 @@ final class Model: ObservableObject {
         }
         do {
             library = try Store.load()
+            library.repair()
         } catch {
             locked = true
             message = "Подписки не открылись. Проверьте связку ключей и перезапустите Relay."
@@ -59,7 +73,7 @@ final class Model: ObservableObject {
         message = nil
         if value, let profile = library.profile {
             do {
-                try engine.start(profile)
+                try engine.start(profile, interface: physicalLink)
                 enabled = true
             } catch {
                 enabled = false
@@ -70,6 +84,27 @@ final class Model: ObservableObject {
             enabled = false
         }
         defaults.set(enabled, forKey: "enabled")
+    }
+
+    func toggleVPN(_ value: Bool) {
+        guard !vpnState.busy else { return }
+        message = nil
+        guard value, let profile = library.profile(.vpn) else { vpn.stop(); return }
+        do {
+            let link = try VPNEngine.physicalInterface()
+            if physicalLink != link {
+                physicalLink = link
+                if enabled, let proxy = library.profile { try engine.start(proxy, interface: link) }
+            }
+            try vpn.start(profile, interface: link)
+        } catch {
+            if vpnState.active { vpn.stop() }
+            else {
+                physicalLink = nil
+                if enabled { power(true) }
+            }
+            message = (error as? Problem)?.errorDescription ?? "Не удалось запустить VPN."
+        }
     }
 
     func openChatGPT() async {
@@ -84,11 +119,15 @@ final class Model: ObservableObject {
     }
 
     func quit() {
-        engine.stop()
+        shutdown()
         NSApp.terminate(nil)
     }
 
-    func shutdown() { engine.stop() }
+    func shutdown() {
+        vpn.onState = nil
+        vpn.stop()
+        engine.stop()
+    }
 
     @discardableResult
     private func commit(_ next: Library) -> Bool {
@@ -98,32 +137,33 @@ final class Model: ObservableObject {
             return false
         }
         let changed = next.profile?.outbound != library.profile?.outbound
+        let vpnChanged = next.profile(.vpn)?.outbound != library.profile(.vpn)?.outbound
+        let removedProxy = library.selected != nil && !next.subscriptions.contains { $0.id == library.selected }
+        let removedVPN = library.vpnSelected != nil && !next.subscriptions.contains { $0.id == library.vpnSelected }
         library = next
         message = nil
-        if enabled && changed { power(next.profile != nil) }
+        if enabled && (changed || removedProxy) { power(!removedProxy && next.profile != nil) }
+        if vpnState.active && (vpnChanged || removedVPN) { toggleVPN(!removedVPN && next.profile(.vpn) != nil) }
         return true
     }
 
     func select(_ subscription: Subscription) {
-        guard library.selected != subscription.id else { return }
+        guard library.current(mode)?.id != subscription.id else { return }
         var next = library
-        next.choose(subscription)
+        next.choose(subscription, for: mode)
         commit(next)
     }
 
     func select(_ profile: Profile) {
         var next = library
-        next.server = profile.name
+        if mode == .proxy { next.server = profile.name } else { next.vpnServer = profile.name }
         commit(next)
     }
 
     func remove() {
         var next = library
-        next.subscriptions.removeAll { $0.id == library.selected }
-        next.selected = nil
-        next.server = nil
-        if let first = next.subscriptions.first { next.choose(first) }
-        if enabled { power(false) }
+        guard let id = library.current(mode)?.id else { return }
+        next.remove(id)
         commit(next)
     }
 
@@ -159,8 +199,8 @@ final class Model: ObservableObject {
                 title: name.isEmpty ? previous?.title ?? url.host ?? "Подписка" : String(name.prefix(60)),
                 profiles: profiles)
             var next = library
-            next.update(item)
-            if !refresh { next.choose(item) }
+            next.update(item, for: mode)
+            if !refresh { next.choose(item, for: mode) }
             if commit(next) { adding = false }
         } catch {
             message = (error as? Problem)?.errorDescription ?? "Не удалось загрузить подписку. Проверьте подключение."

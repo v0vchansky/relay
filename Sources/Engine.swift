@@ -26,10 +26,10 @@ final class Engine {
         guard result == 0 else { throw Problem("Порт \(port) занят или недоступен. Освободите его и повторите попытку.") }
     }
 
-    func start(_ profile: Profile, executable: URL? = nil) throws {
+    func start(_ profile: Profile, executable: URL? = nil, interface: String? = nil) throws {
         stop()
         try checkPort()
-        let data = try profile.configuration()
+        let data = try profile.configuration(interface: interface)
         guard data.count < 65536 else { throw Problem("Слишком большой профиль сервера.") }
         let process = Process()
         process.executableURL = executable ?? Bundle.main.url(forAuxiliaryExecutable: "xray")

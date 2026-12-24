@@ -6,7 +6,7 @@ struct Checks {
         if !condition() { throw Problem(message) }
     }
 
-    static func validate(_ profile: Profile, binary: URL) throws {
+    static func validate(_ profile: Profile, binary: URL, vpn: Bool = false, interface: String? = nil) throws {
         let child = Process()
         child.executableURL = binary
         child.arguments = ["run", "-test", "-format", "json", "-c", "stdin:"]
@@ -15,7 +15,7 @@ struct Checks {
         child.standardOutput = FileHandle.nullDevice
         child.standardError = FileHandle.nullDevice
         try child.run()
-        try pipe.fileHandleForWriting.write(contentsOf: profile.configuration())
+        try pipe.fileHandleForWriting.write(contentsOf: profile.configuration(vpn: vpn, interface: interface))
         try pipe.fileHandleForWriting.close()
         child.waitUntilExit()
         try check(child.terminationStatus == 0, "Xray rejected a generated configuration")
@@ -74,6 +74,30 @@ struct Checks {
         sub.profiles.removeLast()
         library.update(sub)
         try check(library.profile?.name == profile.name, "Removed selection not reset")
+        let old = try JSONEncoder().encode(library)
+        var oldJSON = try JSONSerialization.jsonObject(with: old) as! Object
+        oldJSON.removeValue(forKey: "vpnSelected")
+        oldJSON.removeValue(forKey: "vpnServer")
+        var restored = try JSONDecoder().decode(Library.self, from: JSONSerialization.data(withJSONObject: oldJSON))
+        restored.repair()
+        try check(restored.profile(.vpn)?.id == profile.id, "Migration from pre-VPN library failed")
+        let extra = Subscription(id: UUID(), url: link, title: "Extra", profiles: profiles)
+        restored.update(extra, for: .vpn)
+        restored.vpnServer = profiles[1].name
+        try check(restored.current?.id == sub.id && restored.current(.vpn)?.id == extra.id, "Selections coupled")
+        restored.update(sub)
+        try check(restored.profile(.vpn)?.id == profiles[1].id && restored.profile?.id == profile.id, "Refresh changed other tab")
+        restored.remove(extra.id)
+        try check(restored.current(.vpn)?.id == sub.id, "Stale VPN selection")
+        restored.remove(sub.id)
+        try check(restored.profile(.vpn) == nil && restored.profile == nil, "Stale profile")
+        let tunnel = String(decoding: try profile.configuration(vpn: true, interface: "en0"), as: UTF8.self)
+        let bound = String(decoding: try profile.configuration(interface: "en0"), as: UTF8.self)
+        try check(tunnel.contains("autoOutboundsInterface") && tunnel.contains("tun") && !tunnel.contains("2080"), "VPN config")
+        try check(bound.contains("en0") && bound.contains("2080") && !bound.contains("tun"), "Proxy binding")
+        try check((try? profile.configuration(vpn: true)) == nil, "VPN without an interface")
+        try validate(profile, binary: binary, vpn: true, interface: "en0")
+        try validate(profile, binary: binary, interface: "en0")
         try validate(profile, binary: binary)
         if args.contains("--socket") {
             let engine = Engine()

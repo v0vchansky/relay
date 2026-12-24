@@ -14,13 +14,28 @@ struct Profile: Codable, Identifiable {
     var outbound: Data
     var id: String { name }
 
-    func configuration() throws -> Data {
-        let output = try JSONSerialization.jsonObject(with: outbound)
-        let input: Object = ["protocol": "http", "listen": "127.0.0.1", "port": port, "settings": Object()]
-        let config: Object = ["log": ["loglevel": "none"], "inbounds": [input], "outbounds": [output]]
+    func configuration(vpn: Bool = false, interface: String? = nil) throws -> Data {
+        guard var output = try JSONSerialization.jsonObject(with: outbound) as? Object,
+              var transport = output["streamSettings"] as? Object else { throw Problem("Ошибка профиля.") }
+        let input: Object
+        if vpn {
+            guard let interface, !interface.isEmpty else { throw Problem("Нет сетевого подключения.") }
+            let settings: Object = ["mtu": 1400, "autoOutboundsInterface": interface]
+            input = ["protocol":"tun", "settings":settings]
+        } else {
+            if let interface {
+                // Keep the local proxy's own server connection outside the system tunnel.
+                transport["sockopt"] = ["interface":interface]
+                output["streamSettings"] = transport
+            }
+            input = ["protocol":"http", "listen":"127.0.0.1", "port":port, "settings":Object()]
+        }
+        let config: Object = ["log":["loglevel":"none"], "inbounds":[input], "outbounds":[output]]
         return try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
     }
 }
+
+enum Mode: String, CaseIterable { case proxy = "Прокси", vpn = "VPN" }
 
 struct Subscription: Codable, Identifiable {
     let id: UUID
@@ -33,22 +48,50 @@ struct Library: Codable {
     var subscriptions = [Subscription]()
     var selected: UUID?
     var server: String?
-    var current: Subscription? { subscriptions.first { $0.id == selected } }
-    var profile: Profile? { current?.profiles.first { $0.name == server } }
+    // Optional for compatibility with the encrypted library created by 0.1/0.2.
+    var vpnSelected: UUID?
+    var vpnServer: String?
+    var current: Subscription? { current(.proxy) }
+    var profile: Profile? { profile(.proxy) }
 
-    mutating func choose(_ subscription: Subscription) {
-        selected = subscription.id
-        server = subscription.profiles.first?.name
+    func current(_ mode: Mode) -> Subscription? {
+        let id = mode == .proxy ? selected : vpnSelected
+        return subscriptions.first { $0.id == id }
     }
 
-    mutating func update(_ subscription: Subscription) {
+    func profile(_ mode: Mode) -> Profile? {
+        let label = mode == .proxy ? server : vpnServer
+        return current(mode)?.profiles.first { $0.name == label }
+    }
+
+    mutating func choose(_ item: Subscription, for mode: Mode = .proxy) {
+        if mode == .proxy { selected = item.id; server = item.profiles.first?.name }
+        else { vpnSelected = item.id; vpnServer = item.profiles.first?.name }
+    }
+
+    mutating func repair() {
+        for mode in Mode.allCases where profile(mode) == nil {
+            if let item = current(mode) ?? current(.proxy) ?? subscriptions.first {
+                choose(item, for: mode)
+                if mode == .vpn && item.id == selected { vpnServer = server }
+            } else if mode == .vpn { vpnSelected = nil; vpnServer = nil }
+            else { selected = nil; server = nil }
+        }
+    }
+
+    mutating func update(_ subscription: Subscription, for mode: Mode = .proxy) {
         if let index = subscriptions.firstIndex(where: { $0.id == subscription.id }) {
             subscriptions[index] = subscription
-            if selected == subscription.id && profile == nil { choose(subscription) }
         } else {
             subscriptions.append(subscription)
-            choose(subscription)
+            choose(subscription, for: mode)
         }
+        repair()
+    }
+
+    mutating func remove(_ id: UUID) {
+        subscriptions.removeAll { $0.id == id }
+        repair()
     }
 }
 

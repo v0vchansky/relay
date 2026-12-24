@@ -25,7 +25,7 @@ struct Relay: App {
 private struct Status: View {
     @ObservedObject var model: Model
     var body: some View {
-        Image(systemName: model.enabled ? "paperplane.circle.fill" : "paperplane")
+        Image(systemName: model.vpnState.active ? "shield.lefthalf.filled" : (model.enabled ? "paperplane.circle.fill" : "paperplane"))
     }
 }
 
@@ -38,15 +38,27 @@ struct Panel: View {
     @State private var deleting = false
     @State private var refreshed = false
 
-    private var current: Subscription? { model.library.current }
+    private var isVPN: Bool { model.mode == .vpn }
+    private var active: Bool { isVPN ? model.vpnState.active : model.enabled }
+    private var current: Subscription? { model.library.current(model.mode) }
+    private var selection: String? { model.library.profile(model.mode)?.name }
     private var profiles: [Profile] {
         current?.profiles.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) } ?? []
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            Picker("Режим", selection: $model.mode) {
+                ForEach(Mode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .padding(.horizontal, 16).padding(.top, 14)
+            .disabled(model.busy || model.adding)
+            .onChange(of: model.mode) { _, _ in
+                search = ""; refreshed = false; model.message = nil
+            }
             HStack(spacing: 10) {
-                Image(systemName: "paperplane.fill")
+                Image(systemName: isVPN ? "shield.fill" : "paperplane.fill")
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(.white)
                     .frame(width: 34, height: 34)
@@ -54,45 +66,60 @@ struct Panel: View {
                                 in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Relay").font(.system(size: 16, weight: .semibold))
-                    Text(model.enabled ? "Прокси включён" : "Прокси выключен")
-                        .font(.callout).foregroundStyle(model.enabled ? Color(nsColor: .systemTeal) : .secondary)
+                    Text(isVPN ? model.vpnState.text : (model.enabled ? "Прокси включён" : "Прокси выключен"))
+                        .font(.callout).foregroundStyle(active ? Color(nsColor: .systemTeal) : .secondary)
                 }
                 Spacer()
-                Toggle("Прокси", isOn: Binding(get: { model.enabled }, set: model.power))
-                    .labelsHidden().toggleStyle(.switch).disabled(current == nil)
+                if isVPN && model.vpnState.busy { ProgressView().controlSize(.small) }
+                Toggle(model.mode.rawValue, isOn: Binding(get: { active }, set: { value in
+                    if isVPN { model.toggleVPN(value) } else { model.power(value) }
+                }))
+                .labelsHidden().toggleStyle(.switch)
+                .disabled(current == nil || (isVPN && (model.vpnState.busy || model.busy)))
             }.padding(16)
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(endpoint, forType: .string)
-                copied = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
-            } label: {
-                HStack {
-                    Text(endpoint).font(.system(size: 12, design: .monospaced))
-                    Spacer()
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                }.padding(.horizontal, 11).frame(height: 32)
-                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 14).help("Скопировать адрес HTTP-прокси")
-            if current != nil && !model.adding {
-                Button {
-                    Task { await model.openChatGPT() }
-                } label: {
-                    Label("Открыть ChatGPT", systemImage: "bubble.left.and.text.bubble.right")
-                        .fontWeight(.medium)
-                        .foregroundStyle(model.enabled ? Color.white : .secondary)
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                        .background(model.enabled ? Color.accentColor : Color.secondary.opacity(0.1),
-                                    in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(Rectangle())
+            if isVPN {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("VPN для всего Mac", systemImage: "desktopcomputer").font(.callout.weight(.medium))
+                    Text("Прокси использует свой сервер. При включении VPN macOS запросит права администратора.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.plain)
-                .disabled(!model.enabled || model.openingChatGPT)
-                .help(model.enabled
-                      ? "Если ChatGPT запущен без прокси, сначала закройте его через ⌘Q."
-                      : "Сначала включите прокси.")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10).background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal, 16).padding(.bottom, 14)
+            } else {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(endpoint, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                } label: {
+                    HStack {
+                        Text(endpoint).font(.system(size: 12, design: .monospaced))
+                        Spacer()
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    }.padding(.horizontal, 11).frame(height: 32)
+                        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 14).help("Скопировать адрес HTTP-прокси")
+                if current != nil && !model.adding {
+                    Button {
+                        Task { await model.openChatGPT() }
+                    } label: {
+                        Label("Открыть ChatGPT", systemImage: "bubble.left.and.text.bubble.right")
+                            .fontWeight(.medium)
+                            .foregroundStyle(model.enabled ? Color.white : .secondary)
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                            .background(model.enabled ? Color.accentColor : Color.secondary.opacity(0.1),
+                                        in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.enabled || model.openingChatGPT)
+                    .help(model.enabled
+                          ? "Если ChatGPT запущен без прокси, сначала закройте его через ⌘Q."
+                          : "Сначала включите прокси.")
+                    .padding(.horizontal, 16).padding(.bottom, 14)
+                }
             }
             Divider()
             if let error = model.message {
@@ -101,8 +128,10 @@ struct Panel: View {
                     .fixedSize(horizontal: false, vertical: true).padding(14)
             }
             if !model.locked {
-                if model.adding || current == nil { form }
-                else if let subscription = current { browser(subscription) }
+                Group {
+                    if model.adding || current == nil { form }
+                    else if let subscription = current { browser(subscription) }
+                }.disabled(model.vpnState.busy)
             }
             Divider()
             HStack {
@@ -110,13 +139,13 @@ struct Panel: View {
                     Button {
                         link = ""; title = ""; model.message = nil; model.adding = true
                     } label: { Label("Добавить подписку", systemImage: "plus") }
-                        .disabled(model.busy)
+                        .disabled(model.busy || model.vpnState.busy)
                 }
                 Spacer()
                 Menu {
                     Toggle("Открывать при входе", isOn: Binding(get: { model.login }, set: model.setLogin))
                     if current != nil && !model.adding {
-                        Button("Удалить подписку…", role: .destructive) { deleting = true }.disabled(model.busy)
+                        Button("Удалить подписку…", role: .destructive) { deleting = true }.disabled(model.busy || model.vpnState.busy)
                         Divider()
                     }
                     Button("Завершить Relay") { model.quit() }.keyboardShortcut("q")
@@ -128,7 +157,7 @@ struct Panel: View {
         .onChange(of: model.adding) { _, adding in
             if !adding { link = ""; title = ""; search = "" }
         }
-        .confirmationDialog("Удалить подписку «\(current?.title ?? "")»?", isPresented: $deleting, titleVisibility: .visible) {
+        .confirmationDialog("Удалить подписку «\(current?.title ?? "")» из обоих режимов?", isPresented: $deleting, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) { search = ""; model.remove() }
             Button("Отмена", role: .cancel) {}
         }
@@ -190,14 +219,14 @@ struct Panel: View {
                     LazyVStack(spacing: 2) {
                         if profiles.isEmpty { Text("Серверы не найдены").foregroundStyle(.secondary).padding() }
                         ForEach(profiles) { profile in
-                            ServerRow(profile: profile, selected: profile.name == model.library.server) { model.select(profile) }
+                            ServerRow(profile: profile, selected: profile.name == selection) { model.select(profile) }
                         }
                     }
                 }.frame(height: min(284, CGFloat(subscription.profiles.count) * 36))
-                .onAppear { if let name = model.library.server { reader.scrollTo(name, anchor: .center) } }
-                .id(subscription.id)
+                .onAppear { if let name = selection { reader.scrollTo(name, anchor: .center) } }
+                .id(model.mode.rawValue + subscription.id.uuidString)
             }
-        }.padding(10).disabled(model.busy)
+        }.padding(10).disabled(model.busy || model.vpnState.busy)
     }
 }
 
